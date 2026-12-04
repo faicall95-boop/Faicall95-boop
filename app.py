@@ -57,11 +57,8 @@ def agent_supertrend(prices):
         return -1 
     return 0
 
-# --- L'AGENT VWAP TRANSFORMÉ EN POINT D'ENTRÉE ---
 def agent_vwap_entree(closes, volumes):
     if len(closes) < 20: return 0
-    
-    # Calcul du VWAP des 20 dernières bougies
     if volumes and len(volumes) >= 20 and sum(volumes[-20:]) > 0:
         vwap = sum(c * v for c, v in zip(closes[-20:], volumes[-20:])) / sum(volumes[-20:])
     else:
@@ -70,15 +67,10 @@ def agent_vwap_entree(closes, volumes):
     prix_actuel = closes[-1]
     prix_precedent = closes[-2]
     
-    # LOGIQUE D'ENTRÉE :
-    # Achat : Le prix était en dessous (ou proche) du VWAP et vient de le franchir à la hausse
-    # Vente : Le prix était au-dessus (ou proche) du VWAP et vient de le franchir à la baisse
     if prix_precedent <= vwap * 1.001 and prix_actuel > vwap:
-        return 1 # Signal d'achat sur cassure du VWAP
+        return 1
     if prix_precedent >= vwap * 0.999 and prix_actuel < vwap:
-        return -1 # Signal de vente sur cassure du VWAP
-        
-    # Si le prix est déjà loin du VWAP, on ne vote pas (on attend un retour sur le VWAP)
+        return -1
     return 0
 
 # ==========================================
@@ -125,7 +117,7 @@ def calculer_atr(highs, lows, closes, periode=14):
     return sum(tr_list) / periode
 
 # ==========================================
-# PARTIE 4 : CALCULATEUR DE POSITION (TP 1:2 et 1:4)
+# PARTIE 4 : CALCULATEUR DE POSITION (TOUT EN LOTS)
 # ==========================================
 def calculer_taille_position(nom_actif, prix_entree, atr, type_conseil):
     risque_max_usd = CAPITAL_TOTAL * (RISQUE_POURCENT / 100)
@@ -142,29 +134,31 @@ def calculer_taille_position(nom_actif, prix_entree, atr, type_conseil):
         prix_tp1 = prix_entree + (distance_sl * 2.0) 
         prix_tp2 = prix_entree + (distance_sl * 4.0) 
     
-    # Calcul de la taille (Sécurisé)
+    # Calcul de la taille (TOUT EN LOTS)
     taille = "N/A"
-    if "USD" in nom_actif:
+    if "USD" in nom_actif: # Forex
         pip_size = 0.01 if "JPY" in nom_actif else 0.0001
         distance_pips = distance_sl / pip_size
         taille_calc = risque_max_usd / (distance_pips * 10.0)
-        taille_calc = min(taille_calc, 5.0) # Sécurité max 5 lots
+        taille_calc = min(taille_calc, 5.0) # Max 5 lots
         taille = f"{taille_calc:.2f} lots"
-    elif nom_actif == "GOLD":
+    elif nom_actif == "GOLD": # Or
         taille_calc = risque_max_usd / (distance_sl * 100)
         taille = f"{taille_calc:.2f} lots"
-    elif nom_actif == "SILVER":
+    elif nom_actif == "SILVER": # Argent
         taille_calc = risque_max_usd / (distance_sl * 5000)
         taille = f"{taille_calc:.2f} lots"
-    elif "OIL" in nom_actif or "BRENT" in nom_actif:
+    elif "OIL" in nom_actif or "BRENT" in nom_actif: # Pétrole
         taille_calc = risque_max_usd / (distance_sl * 1000)
-        taille = f"{taille_calc:.2f} contrats"
-    elif nom_actif in ["BTC", "ETH", "SOL"]:
+        taille = f"{taille_calc:.2f} lots" # Converti en lots
+    elif nom_actif in ["BTC", "ETH", "SOL"]: # Crypto
         taille_calc = risque_max_usd / distance_sl
-        taille = f"{taille_calc:.4f} unités"
-    elif nom_actif in ["NASDAQ", "FR40", "DE40", "DJ", "UK100", "SP500"]:
-        taille_calc = risque_max_usd / distance_sl
-        taille = f"{taille_calc:.2f} contrats"
+        taille = f"{taille_calc:.4f} lots" # Converti en lots (souvent 1 lot = 1 crypto sur MT5)
+    elif nom_actif in ["NASDAQ", "FR40", "DE40", "DJ", "UK100", "SP500"]: # Indices
+        # Pour les indices, on plafonne à 1.0 lot max pour éviter les 4.32 lots
+        taille_calc = (risque_max_usd / 10.0) / distance_sl
+        taille_calc = min(taille_calc, 1.0) 
+        taille = f"{taille_calc:.2f} lots"
         
     return taille, prix_sl, prix_tp1, prix_tp2
 
@@ -189,21 +183,20 @@ def analyser_marche(nom, closes, highs, lows, vols):
         agent_trend(closes), 
         agent_rsi(closes), 
         agent_supertrend(closes), 
-        agent_vwap_entree(closes, vols) # L'agent VWAP d'entrée
+        agent_vwap_entree(closes, vols) 
     ]
     buys = votes.count(1)
     sells = votes.count(-1)
     conseil_final = agent_conseil(closes, buys, sells)
     atr = calculer_atr(highs, lows, closes)
-    
     return {"nom": nom, "prix": closes[-1], "buys": buys, "sells": sells, "conseil": conseil_final, "atr": atr}
 
 # ==========================================
 # PARTIE 6 : LA BOUCLE DU BOT
 # ==========================================
 def boucle_bot():
-    print("🌍 Bot ULTIME (M30 - VWAP en Entrée) démarré.")
-    envoyer_alerte_telegram(f"🌍 *Bot ULTIME V4 activé !* VWAP utilisé comme point d'entrée. TP1 (1:2), TP2 (1:4). Capital : {CAPITAL_TOTAL}$.")
+    print("🌍 Bot ULTIME (V6 - Tout en Lots) démarré.")
+    envoyer_alerte_telegram(f"🌍 *Bot ULTIME V6 activé !* VWAP en entrée, TP 1:2/1:4, Tout en Lots. Capital : {CAPITAL_TOTAL}$.")
 
     derniers_signaux_forts = {}
     
@@ -239,7 +232,7 @@ def boucle_bot():
                     msg_alerte = (
                         f"{titre}\n\n"
                         f"{emoji} Actif : *{nom}*\n"
-                        f"💰 Prix d'entrée (sur VWAP) : `{r['prix']:.4f} $`\n"
+                        f"💰 Prix d'entrée : `{r['prix']:.4f} $`\n"
                         f"📊 Consensus : Achats {r['buys']}/4 | Ventes {r['sells']}/4\n\n"
                         f"🛑 *Stop-Loss* :\n"
                         f"👉 `{prix_sl:.4f} $`\n\n"
@@ -249,7 +242,7 @@ def boucle_bot():
                         f"👉 `{prix_tp2:.4f} $`\n\n"
                         f"📦 *Taille de position (Risque 1%)* :\n"
                         f"👉 `{taille_pos}`\n\n"
-                        f"⚠️ *Action* : Entrée validée par le VWAP. Ferme 50% au TP1, le reste au TP2."
+                        f"⚠️ *Action* : Ferme 50% au TP1, le reste au TP2."
                     )
                     
                     envoyer_alerte_telegram(msg_alerte)
