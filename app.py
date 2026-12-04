@@ -10,12 +10,11 @@ from flask import Flask
 # ==========================================
 # 🔑 CONFIGURATION TELEGRAM & CAPITAL
 # ==========================================
-# ⚠️ REMPLACE CES VALEURS PAR LES TIENNES
-TELEGRAM_TOKEN = "8800937654:AAHlICl2JWAPQf5glyB9W6kSXqywNyA4QuE" 
-TELEGRAM_CHAT_ID = "617879156"
+TELEGRAM_TOKEN = "TON_TOKEN_ICI" 
+TELEGRAM_CHAT_ID = "TON_CHAT_ID_ICI"
 
-CAPITAL_TOTAL = 10000.0  # Ton capital
-RISQUE_POURCENT = 1.0    # Risque de 1% (100$)
+CAPITAL_TOTAL = 10000.0
+RISQUE_POURCENT = 1.0
 
 app = Flask(__name__)
 
@@ -24,7 +23,7 @@ def home():
     return "Bot en cours d'exécution !"
 
 # ==========================================
-# PARTIE 1 : LES AGENTS D'ANALYSE (1H)
+# PARTIE 1 : LES 4 AGENTS D'ANALYSE (M30)
 # ==========================================
 def agent_trend(prices):
     if len(prices) < 20: return 0
@@ -45,60 +44,45 @@ def agent_rsi(prices):
     if rsi > 70: return -1
     return 0
 
-def agent_macd(prices):
-    if len(prices) < 26: return 0
-    def ema(data, n):
-        k = 2 / (n + 1)
-        e = data[0]
-        for p in data[1:]:
-            e = p * k + e * (1 - k)
-        return e
-    macd = ema(prices, 12) - ema(prices, 26)
-    return 1 if macd > 0 else -1
-
-def agent_smart_money(prices):
-    if len(prices) < 96: return 0
-    prix_actuel = prices[-1]
-    sma_20 = sum(prices[-20:]) / 20
-    variance = sum((p - sma_20) ** 2 for p in prices[-20:]) / 20
-    ecart_type = variance ** 0.5
-    bb_superieure = sma_20 + (2 * ecart_type)
-    bb_inferieure = sma_20 - (2 * ecart_type)
-    plus_haut = max(prices[-96:])
-    plus_bas = min(prices[-96:])
-    fib_618 = plus_haut - ((plus_haut - plus_bas) * 0.618)
+def agent_supertrend(prices):
+    if len(prices) < 20: return 0
+    atr = sum([abs(prices[i] - prices[i-1]) for i in range(-10, 0)]) / 10
+    multiplier = 3
+    lower_band = min(prices[-10:]) 
+    upper_band = max(prices[-10:])
     
-    if (fib_618 * 0.995 <= prix_actuel <= fib_618 * 1.005) and prix_actuel < sma_20:
-        return 1
-    if prix_actuel <= bb_inferieure * 0.998:
-        return 1
-    if prix_actuel >= bb_superieure * 0.998:
-        return -1
+    if prices[-1] > (lower_band + (atr * multiplier)):
+        return 1 
+    if prices[-1] < (upper_band - (atr * multiplier)):
+        return -1 
+    return 0
+
+def agent_vwap(closes, volumes):
+    if len(closes) < 20: return 0
+    if volumes and len(volumes) >= 20 and sum(volumes[-20:]) > 0:
+        total_volume = sum(volumes[-20:])
+        vwap = sum(c * v for c, v in zip(closes[-20:], volumes[-20:])) / total_volume
+    else:
+        vwap = sum(closes[-20:]) / 20
+    
+    if closes[-1] > vwap: return 1
+    elif closes[-1] < vwap: return -1
     return 0
 
 # ==========================================
 # PARTIE 2 : L'AGENT DECISIONNEL (Règle du 3/4)
 # ==========================================
 def agent_conseil(prices, buys, sells):
-    if len(prices) < 96: return "⏳ Données insuffisantes"
-    prix_actuel = prices[-1]
-    sma_50 = sum(prices[-50:]) / 50
-    tendance_haussiere = prix_actuel > sma_50
-    tendance_baissiere = prix_actuel < sma_50
-    
-    if buys >= 3 and tendance_haussiere:
-        return "🟢 **ACHAT FORT**"
-    if sells >= 3:
-        return "🔴 **VENTE FORTE**"
-    if sells >= 3 and tendance_baissiere:
-        return "🔴 **VENTE FORTE CONFIRMÉE**"
+    if len(prices) < 20: return "⏳ Données insuffisantes"
+    if buys >= 3: return "🟢 **ACHAT FORT**"
+    if sells >= 3: return "🔴 **VENTE FORTE**"
     return "⚪ ATTENDRE"
 
 # ==========================================
-# PARTIE 3 : RÉCUPÉRATION DES DONNÉES (1H)
+# PARTIE 3 : RÉCUPÉRATION DES DONNÉES (M30 + Volume)
 # ==========================================
-def recuperer_donnees_yahoo(symbole):
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbole}?interval=1h&range=1mo"
+def recuperer_donnees_yahoo(symbole, interval="30m", range_period="1mo"):
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbole}?interval={interval}&range={range_period}"
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
     try:
         context = ssl._create_unverified_context()
@@ -109,14 +93,16 @@ def recuperer_donnees_yahoo(symbole):
         prix_cloture = resultat['indicators']['quote'][0]['close']
         prix_haut = resultat['indicators']['quote'][0]['high']
         prix_bas = resultat['indicators']['quote'][0]['low']
+        volumes = resultat['indicators']['quote'][0]['volume']
         
         closes = [p for p in prix_cloture if p is not None]
         highs = [p for p in prix_haut if p is not None]
         lows = [p for p in prix_bas if p is not None]
+        vols = [v for v in volumes if v is not None]
         
-        return closes, highs, lows
+        return closes, highs, lows, vols
     except Exception:
-        return [], [], []
+        return [], [], [], []
 
 def calculer_atr(highs, lows, closes, periode=14):
     if len(closes) < periode + 1: return 0
@@ -127,49 +113,47 @@ def calculer_atr(highs, lows, closes, periode=14):
     return sum(tr_list) / periode
 
 # ==========================================
-# PARTIE 4 : CALCULATEUR DE POSITION (Version Pro)
+# PARTIE 4 : CALCULATEUR DE POSITION (TP VWAP + TP1 1:2 + TP2 1:4)
 # ==========================================
-def calculer_taille_position(nom_actif, prix_entree, atr, type_conseil):
-    risque_max_usd = CAPITAL_TOTAL * (RISQUE_POURCENT / 100) # 100$
+def calculer_taille_position(nom_actif, prix_entree, atr, type_conseil, vwap_actuel):
+    risque_max_usd = CAPITAL_TOTAL * (RISQUE_POURCENT / 100)
     distance_sl = atr * 2 
     
-    if distance_sl == 0:
-        return "Erreur ATR", 0
+    if distance_sl == 0: return "Erreur ATR", 0, 0, 0, 0
 
-    # On calcule le Stop-Loss (en valeur absolue sur le graphique)
     if "VENTE" in type_conseil:
         prix_sl = prix_entree + distance_sl 
+        prix_tp1 = prix_entree - (distance_sl * 2.0) 
+        prix_tp2 = prix_entree - (distance_sl * 4.0) 
+        prix_tp_vwap = vwap_actuel 
     else:
         prix_sl = prix_entree - distance_sl 
+        prix_tp1 = prix_entree + (distance_sl * 2.0) 
+        prix_tp2 = prix_entree + (distance_sl * 4.0) 
+        prix_tp_vwap = vwap_actuel 
     
-    # Calcul de la taille selon l'actif
-    if "EURUSD" in nom_actif or "GBPUSD" in nom_actif or "USDJPY" in nom_actif or "USDCHF" in nom_actif:
-        # Forex : On convertit la distance (ex: 0.0015) en pips (15 pips)
-        # 1 pip = 0.0001 (sauf JPY = 0.01)
-        pip_size = 0.01 if "JPY" in nom_actif else 0.0001
+    # Calcul de la taille
+    taille = "N/A"
+    if "EURUSD" in nom_actif or "GBPUSD" in nom_actif or "AUDUSD" in nom_actif or "NZDUSD" in nom_actif:
+        pip_size = 0.0001
         distance_pips = distance_sl / pip_size
-        # 1 lot standard = 10$ par pip
-        valeur_pip = 10.0 
-        taille_lot = risque_max_usd / (distance_pips * valeur_pip)
-        return f"{taille_lot:.2f} lots", prix_sl
-        
+        taille = f"{risque_max_usd / (distance_pips * 10.0):.2f} lots"
+    elif "USDJPY" in nom_actif or "USDCAD" in nom_actif or "USDCHF" in nom_actif:
+        pip_size = 0.01
+        distance_pips = distance_sl / pip_size
+        taille = f"{risque_max_usd / (distance_pips * 10.0):.2f} lots"
     elif nom_actif == "GOLD":
-        # Or : 1 lot = 100 onces. 1$ de mouvement = 100$ de perte.
-        # Donc taille = Risque / (Distance * 100)
-        taille_lot = risque_max_usd / (distance_sl * 100)
-        return f"{taille_lot:.2f} lots", prix_sl
-        
+        taille = f"{risque_max_usd / (distance_sl * 100):.2f} lots"
+    elif nom_actif == "SILVER":
+        taille = f"{risque_max_usd / (distance_sl * 5000):.2f} lots"
+    elif "OIL" in nom_actif or "BRENT" in nom_actif:
+        taille = f"{risque_max_usd / (distance_sl * 1000):.2f} contrats"
     elif nom_actif in ["BTC", "ETH", "SOL"]:
-        # Crypto : On calcule en unités directes
-        taille_unites = risque_max_usd / distance_sl
-        return f"{taille_unites:.4f} unités", prix_sl
+        taille = f"{risque_max_usd / distance_sl:.4f} unités"
+    elif nom_actif in ["NASDAQ", "FR40", "DE40", "DJ", "UK100", "SP500"]:
+        taille = f"{risque_max_usd / distance_sl:.2f} contrats"
         
-    elif nom_actif in ["NASDAQ", "FR40", "DE40", "DJ"]:
-        # Indices : On suppose 1 contrat = 1$ par point
-        taille_contrats = risque_max_usd / distance_sl
-        return f"{taille_contrats:.2f} contrats", prix_sl
-        
-    return "N/A", 0
+    return taille, prix_sl, prix_tp1, prix_tp2, prix_tp_vwap
 
 # ==========================================
 # PARTIE 5 : ENVOI TELEGRAM & LOGIQUE
@@ -186,76 +170,88 @@ def envoyer_alerte_telegram(message):
     except Exception as e:
         print(f"❌ Erreur Telegram : {e}")
 
-def analyser_marche(nom, closes, highs, lows):
-    if not closes or len(closes) < 96: return None
-    votes = [agent_trend(closes), agent_rsi(closes), agent_macd(closes), agent_smart_money(closes)]
+def analyser_marche(nom, closes, highs, lows, vols):
+    if not closes or len(closes) < 20: return None
+    votes = [
+        agent_trend(closes), 
+        agent_rsi(closes), 
+        agent_supertrend(closes), 
+        agent_vwap(closes, vols) 
+    ]
     buys = votes.count(1)
     sells = votes.count(-1)
     conseil_final = agent_conseil(closes, buys, sells)
     atr = calculer_atr(highs, lows, closes)
     
-    return {"nom": nom, "prix": closes[-1], "buys": buys, "sells": sells, "conseil": conseil_final, "atr": atr}
+    if vols and len(vols) >= 20 and sum(vols[-20:]) > 0:
+        vwap_actuel = sum(c * v for c, v in zip(closes[-20:], vols[-20:])) / sum(vols[-20:])
+    else:
+        vwap_actuel = sum(closes[-20:]) / 20
+        
+    return {"nom": nom, "prix": closes[-1], "buys": buys, "sells": sells, "conseil": conseil_final, "atr": atr, "vwap": vwap_actuel}
 
 # ==========================================
-# PARTIE 6 : LA BOUCLE DU BOT
+# PARTIE 6 : LA BOUCLE DU BOT (M30 + VWAP + TP)
 # ==========================================
 def boucle_bot():
-    print("🌍 Bot ULTIME (1H) prêt. Calculs vérifiés.")
-    envoyer_alerte_telegram(f"🌍 *Bot ULTIME activé !* Capital : {CAPITAL_TOTAL}$ | Risque max : 100$.")
+    print("🌍 Bot ULTIME (M30 - VWAP - TP1 1:2 / TP2 1:4 / TP VWAP) démarré.")
+    envoyer_alerte_telegram(f"🌍 *Bot ULTIME activé !* Mode M30 avec VWAP. TP VWAP, TP1 (1:2), TP2 (1:4). Capital : {CAPITAL_TOTAL}$.")
 
-    derniers_signaux_forts = {
-        "BTC": "", "ETH": "", "SOL": "", "GOLD": "", "NASDAQ": "", "FR40": "", "DE40": "", "DJ": "",
-        "EURUSD": "", "GBPUSD": "", "USDJPY": "", "USDCHF": ""
+    derniers_signaux_forts = {}
+    
+    actifs = {
+        "BTC": "BTC-USD", "ETH": "ETH-USD", "SOL": "SOL-USD",
+        "GOLD": "GC=F", "SILVER": "SI=F",
+        "OIL (WTI)": "CL=F", "BRENT": "BZ=F",
+        "NASDAQ": "NQ=F", "DJ": "^DJI", "SP500": "^GSPC",
+        "FR40": "^FCHI", "DE40": "^GDAXI", "UK100": "^FTSE",
+        "EURUSD": "EURUSD=X", "GBPUSD": "GBPUSD=X", "USDJPY": "USDJPY=X", "USDCHF": "USDCHF=X",
+        "AUDUSD": "AUDUSD=X", "USDCAD": "USDCAD=X", "NZDUSD": "NZDUSD=X"
     }
     
     while True:
-        print(f"\n--- Analyse 1H {time.strftime('%H:%M:%S')} ---")
-        actifs = {
-            "BTC": "BTC-USD", "ETH": "ETH-USD", "SOL": "SOL-USD",
-            "GOLD": "GC=F", "NASDAQ": "NQ=F", "FR40": "^FCHI", "DE40": "^GDAXI", "DJ": "^DJI",
-            "EURUSD": "EURUSD=X", "GBPUSD": "GBPUSD=X", "USDJPY": "USDJPY=X", "USDCHF": "USDCHF=X"
-        }
+        print(f"\n--- Analyse M30 {time.strftime('%H:%M:%S')} ---")
         
-        resultats = []
         for nom, symbole in actifs.items():
-            closes, highs, lows = recuperer_donnees_yahoo(symbole)
-            res = analyser_marche(nom, closes, highs, lows)
-            if res: resultats.append(res)
-        
-        for r in resultats:
-            nom = r["nom"]
-            if "ACHAT FORT" in r["conseil"] or "VENTE FORTE" in r["conseil"]:
+            closes_m30, highs_m30, lows_m30, vols_m30 = recuperer_donnees_yahoo(symbole, "30m", "1mo")
+            r = analyser_marche(nom, closes_m30, highs_m30, lows_m30, vols_m30)
+            
+            if r and ("ACHAT FORT" in r["conseil"] or "VENTE FORTE" in r["conseil"]):
                 if derniers_signaux_forts.get(nom) != "DEJA_ENVOYE":
                     
-                    emoji = "₿" if nom=="BTC" else "🪙" if nom in ["ETH","SOL"] else "🥇" if nom=="GOLD" else "💱" if "USD" in nom else "📈"
+                    emoji = "₿" if nom=="BTC" else "🪙" if nom in ["ETH","SOL"] else "🥇" if nom=="GOLD" else "🥈" if nom=="SILVER" else "🛢️" if "OIL" in nom or "BRENT" in nom else "💱" if "USD" in nom else "📈"
                     
                     if "ACHAT" in r["conseil"]:
-                        titre = "🚀🚀 *SIGNAL D'ACHAT FORT (1H)* 🚀🚀"
-                        action = "Opportunité d'entrée."
+                        titre = "🚀🚀 *SIGNAL D'ACHAT (M30)* 🚀🚀"
                     else:
-                        titre = "🩸🩸 *SIGNAL DE VENTE FORTE (1H)* 🩸🩸"
-                        action = "Le marché se retourne !"
+                        titre = "🩸🩸 *SIGNAL DE VENTE (M30)* 🩸🩸"
 
-                    taille_pos, prix_sl = calculer_taille_position(nom, r['prix'], r['atr'], r["conseil"])
+                    taille_pos, prix_sl, prix_tp1, prix_tp2, prix_tp_vwap = calculer_taille_position(nom, r['prix'], r['atr'], r["conseil"], r['vwap'])
 
                     msg_alerte = (
                         f"{titre}\n\n"
                         f"{emoji} Actif : *{nom}*\n"
                         f"💰 Prix d'entrée : `{r['prix']:.4f} $`\n"
                         f"📊 Consensus : Achats {r['buys']}/4 | Ventes {r['sells']}/4\n\n"
-                        f"🛑 *Stop-Loss suggéré* :\n"
+                        f"🛑 *Stop-Loss* :\n"
                         f"👉 `{prix_sl:.4f} $`\n\n"
+                        f"🌊 *TP VWAP (Fermer 33%)* :\n"
+                        f"👉 `{prix_tp_vwap:.4f} $`\n\n"
+                        f"🎯 *Take Profit 1 (Fermer 33%)* :\n"
+                        f"👉 `{prix_tp1:.4f} $`\n\n"
+                        f"🏆 *Take Profit 2 (Fermer 34%)* :\n"
+                        f"👉 `{prix_tp2:.4f} $`\n\n"
                         f"📦 *Taille de position (Risque 1%)* :\n"
                         f"👉 `{taille_pos}`\n\n"
-                        f"⚠️ *Action* : {action}"
+                        f"⚠️ *Action* : Ferme 33% au TP VWAP, 33% au TP1, le reste au TP2."
                     )
                     envoyer_alerte_telegram(msg_alerte)
                     derniers_signaux_forts[nom] = "DEJA_ENVOYE"
             else:
                 derniers_signaux_forts[nom] = ""
 
-        print("✅ Analyse terminée. Attente de 1 heure...")
-        time.sleep(3600)
+        print("✅ Analyse terminée. Attente de 30 minutes...")
+        time.sleep(1800)
 
 # ==========================================
 # LANCEMENT
